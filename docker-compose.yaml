@@ -1,0 +1,17 @@
+services:
+    ingest:
+        build: .
+        volumes:
+            - ./data:/app/data
+        command: uv run python ingest.py
+    
+
+    transform:
+        build: .
+        volumes:
+            - ./data:/app/data
+        command: uv run python transform.py
+        depends_on:
+            ingest:
+                condition: service_completed_successfully
+

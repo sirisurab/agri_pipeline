@@ -1,0 +1,5 @@
+.venv
+.git
+data
+*.duckdb
+*.duckdb.wal
