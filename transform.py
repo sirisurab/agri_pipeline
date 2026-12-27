@@ -1,11 +1,13 @@
 import duckdb
 from deltalake import write_deltalake
 from tqdm import tqdm
+from pathlib import Path
 
 def main():
     conn = duckdb.connect("data/noaa_ghcn.duckdb")
     conn.execute("SET enable_profiling = 'json'")
     conn.execute("SET profiling_mode = 'detailed'")
+    Path("data/profiles").mkdir(parents=True, exist_ok=True)
     for row in tqdm(conn.sql("SHOW TABLES").fetchall(), desc="transforming"):
         table = row[0]
         year = table.split("_")[1]
