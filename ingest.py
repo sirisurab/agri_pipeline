@@ -4,6 +4,7 @@ from tqdm import tqdm
 import s3fs
 from datetime import datetime, timezone
 from functools import reduce
+import pyarrow as pa
 
 element_codes = ["PRCP","SNOW","SNWD","TMAX","TMIN"]
 element_codes_list_str = ",".join([f"'{x}'" for x in element_codes])
@@ -30,6 +31,39 @@ def main(start_year, end_year):
                         year integer,
                         PRIMARY KEY (run_timestamp, year));
                 """)
+    # stations table
+    stations = []
+    with fs.open("s3://noaa-ghcn-pds/ghcnd-stations.txt", "r") as stations_file:
+        for line in stations_file:
+            station = dict()
+            station["id"] = line[:11].strip()
+            station["latitude"] = float(line[12:20].strip())
+            station["longitude"] = float(line[22:30].strip())
+            station["elevation"] = float(line[32:37].strip())
+            station["state"] = line[39:40].strip()
+            station["name"] = line[42:71].strip()
+            station["gsn_flag"] = line[73:75].strip()
+            station["hcn_crn_flag"] = line[77:79].strip()
+            station["wmo_id"] = line[81:85].strip()
+            stations.append(station)
+
+    stations_schema = pa.schema([
+                        ("id", pa.string()),
+                        ("latitude", pa.float64()),
+                        ("longitude", pa.float64()),
+                        ("elevation", pa.float64()),
+                        ("state", pa.string()),
+                        ("name", pa.string()),
+                        ("gsn_flag", pa.string()),
+                        ("hcn_crn_flag", pa.string()),
+                        ("wmo_id", pa.string())
+                    ])
+    stations_arr_tbl = pa.Table.from_pylist(stations, schema=stations_schema)
+                        
+    conn.execute("""
+                    CREATE TABLE IF NOT EXISTS stations AS
+                    SELECT * FROM stations_arr_tbl
+                """)
     
     for year in tqdm(range(start_year, end_year+1), desc="loading"):
         s3_url = f"s3://noaa-ghcn-pds/parquet/by_year/YEAR={year}/**/*.parquet"
@@ -38,7 +72,7 @@ def main(start_year, end_year):
         obj_details_agg = reduce(compute_per_year_aggregates, object_details.values(), accumulator)
         obj_details_agg["year"] = year
         obj_details_agg["run_timestamp"] = run_timestamp
-        
+
         # query manifest for last run id for the year
         manifest_rows = conn.sql(f"""
             SELECT * FROM manifest
