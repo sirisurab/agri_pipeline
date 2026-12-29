@@ -20,6 +20,17 @@ def main(start_year, end_year):
     run_timestamp = datetime.now(timezone.utc)
     conn = duckdb.connect("data/noaa_ghcn.duckdb")
     fs = s3fs.S3FileSystem(anon=True)
+    # create manifest table if it does not exist
+    conn.execute("""
+                    CREATE TABLE IF NOT EXISTS manifest (
+                        run_timestamp timestamptz,
+                        size_bytes bigint,
+                        latest_last_modified timestamptz,
+                        total_rows integer,
+                        year integer,
+                        PRIMARY KEY (run_timestamp, year));
+                """)
+    
     for year in tqdm(range(start_year, end_year+1), desc="loading"):
         s3_url = f"s3://noaa-ghcn-pds/parquet/by_year/YEAR={year}/**/*.parquet"
         object_details = fs.glob(s3_url, detail=True)
@@ -27,18 +38,6 @@ def main(start_year, end_year):
         obj_details_agg = reduce(compute_per_year_aggregates, object_details.values(), accumulator)
         obj_details_agg["year"] = year
         obj_details_agg["run_timestamp"] = run_timestamp
-
-        # create manifest table if it does not exist
-        conn.execute("""
-                        CREATE TABLE IF NOT EXISTS manifest (
-                            run_timestamp timestamptz,
-                            size_bytes bigint,
-                            latest_last_modified timestamptz,
-                            total_rows integer,
-                            year integer,
-                            PRIMARY KEY (run_timestamp, year));
-                    """)
-        
         
         # query manifest for last run id for the year
         manifest_rows = conn.sql(f"""
