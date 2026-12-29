@@ -9,6 +9,8 @@ def main():
     conn.execute("SET enable_profiling = 'json'")
     conn.execute("SET profiling_mode = 'detailed'")
     Path("data/profiles").mkdir(parents=True, exist_ok=True)
+    Path("data/noaa_ghcn_cleaned").mkdir(parents=True, exist_ok=True)
+    Path("data/noaa_ghcn_rejected").mkdir(parents=True, exist_ok=True)
 
     # create manifest table if it does not exist
     conn.execute("""
@@ -80,13 +82,29 @@ def main():
                     FROM selected_unq_flagged
                     WHERE is_unique
                 )
-                SELECT * EXCLUDE (is_unique),
+                SELECT * EXCLUDE (is_unique, DATE),
+                     strptime(DATE, '%Y%m%d')::DATE AS DATE,
+                     (CASE 
+                        WHEN ELEMENT IN ('PRCP', 'TMAX','TMIN')
+                            THEN DATA_VALUE/10
+                        ELSE DATA_VALUE
+                      END) AS DATA_ADJSTD,
+                      (CASE 
+                        WHEN ELEMENT IN ('PRCP', 'SNOW', 'SNWD')
+                            THEN 'mm'
+                        WHEN ELEMENT IN ('TMAX', 'TMIN')
+                            THEN 'degrees C'
+                        ELSE NULL
+                      END) AS UNIT,
                       '' AS reject_reason
                   FROM selected
 
                 UNION ALL
 
-                SELECT * EXCLUDE (is_unique),
+                SELECT * EXCLUDE (is_unique, DATE),
+                     strptime(DATE, '%Y%m%d')::DATE AS DATE,
+                     NULL AS DATA_ADJSTD,
+                     NULL AS UNIT,
                      (CASE
                         WHEN NOT is_unique THEN 'Duplicate'
                         WHEN DATA_VALUE IS NULL THEN 'Null DATA_VALUE'
@@ -118,7 +136,7 @@ def main():
         # rejected rows
         conn.execute(f"SET profiling_output = 'data/profiles/{year}_rejected.json'")
         res = conn.sql("""
-            SELECT *
+            SELECT * EXCLUDE (DATA_ADJSTD, UNIT)
             FROM staged
             WHERE reject_reason != ''
         """)
