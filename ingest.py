@@ -34,6 +34,7 @@ def main(start_year, end_year):
                             run_timestamp timestamptz,
                             size_bytes bigint,
                             latest_last_modified timestamptz,
+                            total_rows integer,
                             year integer,
                             PRIMARY KEY (run_timestamp, year));
                     """)
@@ -59,11 +60,17 @@ def main(start_year, end_year):
                 CREATE OR REPLACE TABLE year_{year} AS 
                 SELECT * FROM read_parquet('{s3_url}', hive_partitioning=true)
                 WHERE ELEMENT IN ({element_codes_list_str});
+                """)
 
-                INSERT INTO manifest (run_timestamp, size_bytes, latest_last_modified, year)
-                VALUES(?, ?, ?, ?)
+            total_rows_res = conn.execute(f"SELECT count(*) FROM year_{year}").fetchone()
+            total_rows = total_rows_res[0]
+
+            conn.execute("""
+                INSERT INTO manifest (run_timestamp, size_bytes, latest_last_modified, 
+                                      total_rows, year)
+                VALUES(?, ?, ?, ?, ?)
                 """, [obj_details_agg["run_timestamp"], obj_details_agg["size_bytes"],
-                    obj_details_agg["latest_last_modified"], obj_details_agg["year"]])
+                    obj_details_agg["latest_last_modified"], total_rows, obj_details_agg["year"]])
         else:
             print(f"skipping year {year} as data hasn't changed")
 

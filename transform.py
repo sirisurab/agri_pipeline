@@ -1,16 +1,49 @@
 import duckdb
-from deltalake import write_deltalake
+from deltalake import write_deltalake, DeltaTable
 from tqdm import tqdm
 from pathlib import Path
+from datetime import datetime, timezone
 
 def main():
     conn = duckdb.connect("data/noaa_ghcn.duckdb")
     conn.execute("SET enable_profiling = 'json'")
     conn.execute("SET profiling_mode = 'detailed'")
     Path("data/profiles").mkdir(parents=True, exist_ok=True)
-    for row in tqdm(conn.sql("SHOW TABLES").fetchall(), desc="transforming"):
-        table = row[0]
-        year = table.split("_")[1]
+
+    # create manifest table if it does not exist
+    conn.execute("""
+                    CREATE TABLE IF NOT EXISTS transform_log (
+                        transform_timestamp timestamptz,
+                        ingest_timestamp timestamptz,
+                        total_rows integer,
+                        cleaned_rows integer,
+                        rejected_rows integer,
+                        rowcount_delta integer,
+                        year integer,
+                        PRIMARY KEY (transform_timestamp, year));
+                """)
+    year_rows = conn.sql("""
+            WITH unfiltered AS (
+                SELECT i.year AS year, 
+                argmax(i.total_rows, i.run_timestamp) AS total_rows,
+                max(i.run_timestamp) AS max_run_timestamp
+                FROM manifest i
+                GROUP BY i.year
+            )
+            SELECT *
+            FROM unfiltered u
+            WHERE NOT EXISTS (
+                SELECT 1 
+                FROM transform_log t
+                WHERE t.year = u.year AND t.ingest_timestamp = u.max_run_timestamp
+            )        
+    """).fetchall()
+    transform_timestamp = datetime.now(timezone.utc)
+    for row in tqdm(year_rows, desc="transforming"):
+        year = row[0]
+        total_rows = row[1]
+        ingest_timestamp = row[2]
+        table = f"year_{year}"
         # filter out records with non-blank q_flag
         # dedup rows based on unique id, date and element combination
         conn.execute(f"SET profiling_output = 'data/profiles/{year}_staging.json'")
@@ -78,6 +111,9 @@ def main():
                 mode="overwrite",
                 predicate=f"YEAR = {year}"
             )
+        cleaned_dt = DeltaTable("data/noaa_ghcn_cleaned")
+        cleaned_latest_commit = next(cleaned_dt.history(1))
+        cleaned_rows = int(cleaned_latest_commit.get("operationMetrics",{}).get("num_added_rows"))
 
         # rejected rows
         conn.execute(f"SET profiling_output = 'data/profiles/{year}_rejected.json'")
@@ -95,6 +131,20 @@ def main():
                 mode="overwrite",
                 predicate=f"YEAR = {year}"
             )
+        rejected_dt = DeltaTable("data/noaa_ghcn_rejected")
+        rejected_latest_commit = next(rejected_dt.history(1))
+        rejected_rows = int(rejected_latest_commit.get("operationMetrics",{}).get("num_added_rows"))
+
+        # update transform_log
+        rowcount_delta = total_rows - (cleaned_rows + rejected_rows)
+        conn.execute("""
+            INSERT INTO transform_log (transform_timestamp, ingest_timestamp,
+                                       total_rows, cleaned_rows, rejected_rows,
+                                       rowcount_delta, year)
+            VALUES(?, ?, ?, ?, ?, ?, ?)
+            """, [transform_timestamp, ingest_timestamp, 
+                  total_rows, cleaned_rows, rejected_rows, 
+                  rowcount_delta, year])
 
 if __name__ == "__main__":
     main()
