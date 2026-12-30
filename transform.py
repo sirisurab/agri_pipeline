@@ -12,7 +12,7 @@ def main():
     Path("data/noaa_ghcn_cleaned").mkdir(parents=True, exist_ok=True)
     Path("data/noaa_ghcn_rejected").mkdir(parents=True, exist_ok=True)
 
-    # create manifest table if it does not exist
+    # create transform_log table if it does not exist
     conn.execute("""
                     CREATE TABLE IF NOT EXISTS transform_log (
                         transform_timestamp timestamptz,
@@ -21,30 +21,37 @@ def main():
                         cleaned_rows integer,
                         rejected_rows integer,
                         rowcount_delta integer,
-                        year integer,
-                        PRIMARY KEY (transform_timestamp, year));
+                        partition_value varchar,
+                        dataset varchar,
+                        PRIMARY KEY (transform_timestamp, dataset, partition_value));
                 """)
-    year_rows = conn.sql("""
+    files_to_transform = conn.sql("""
             WITH unfiltered AS (
-                SELECT i.year AS year, 
+                SELECT i.partition_value AS partition_value, 
+                i.dataset AS dataset,
                 argmax(i.total_rows, i.run_timestamp) AS total_rows,
                 max(i.run_timestamp) AS max_run_timestamp
                 FROM manifest i
-                GROUP BY i.year
+                GROUP BY i.dataset, i.partition_value
             )
             SELECT *
             FROM unfiltered u
             WHERE NOT EXISTS (
                 SELECT 1 
                 FROM transform_log t
-                WHERE t.year = u.year AND t.ingest_timestamp = u.max_run_timestamp
+                WHERE t.partition_value = u.partition_value 
+                AND t.dataset = u.dataset
+                AND t.ingest_timestamp = u.max_run_timestamp
             )        
     """).fetchall()
     transform_timestamp = datetime.now(timezone.utc)
-    for row in tqdm(year_rows, desc="transforming"):
-        year = row[0]
-        total_rows = row[1]
-        ingest_timestamp = row[2]
+    year_rows = filter(lambda row: row[1] == 'ghcn_daily', files_to_transform)
+    non_ghcn_files_to_trnsfm = filter(lambda row: row[1] != 'ghcn_daily', files_to_transform)
+
+    for row in tqdm(year_rows, desc="transforming ghcn_daily data"):
+        year = int(row[0])
+        total_rows = row[2]
+        ingest_timestamp = row[3]
         table = f"year_{year}"
         # filter out records with non-blank q_flag
         # dedup rows based on unique id, date and element combination
@@ -158,11 +165,51 @@ def main():
         conn.execute("""
             INSERT INTO transform_log (transform_timestamp, ingest_timestamp,
                                        total_rows, cleaned_rows, rejected_rows,
-                                       rowcount_delta, year)
-            VALUES(?, ?, ?, ?, ?, ?, ?)
+                                       rowcount_delta, partition_value, dataset)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?)
             """, [transform_timestamp, ingest_timestamp, 
                   total_rows, cleaned_rows, rejected_rows, 
-                  rowcount_delta, year])
+                  rowcount_delta, str(year), 'ghcn_daily'])
+
+    for row in tqdm(non_ghcn_files_to_trnsfm, desc="transforming non ghcn data"):
+        dataset = row[1]
+        total_rows = row[2]
+        ingest_timestamp = row[3]
+
+        if dataset == 'stations':
+            # clean rows
+            conn.execute(f"SET profiling_output = 'data/profiles/{dataset}_clean.json'")
+            res = conn.sql("""
+                        SELECT * EXCLUDE (elevation, state, gsn_flag, hcn_crn_flag, wmo_id),
+                        NULLIF(elevation, -999.9) AS elevation,
+                        NULLIF(state, '') AS state,
+                        IF(gsn_flag = '', FALSE, TRUE) AS is_gsn,
+                        NULLIF(hcn_crn_flag, '') AS hcn_crn_flag,
+                        NULLIF(wmo_id, '') AS wmo_id
+                        FROM stations
+                    """)
+
+            with res.to_arrow_reader(batch_size=1000000) as reader:
+                write_deltalake(
+                    table_or_uri=f"data/noaa_{dataset}",
+                    data=reader,
+                    mode="overwrite"
+                )
+            cleaned_dt = DeltaTable(f"data/noaa_{dataset}")
+            cleaned_latest_commit = next(cleaned_dt.history(1))
+            cleaned_rows = int(cleaned_latest_commit.get("operationMetrics",{}).get("num_added_rows"))
+
+            # update transform_log
+            rowcount_delta = total_rows - cleaned_rows
+            conn.execute("""
+                INSERT INTO transform_log (transform_timestamp, ingest_timestamp,
+                                            total_rows, cleaned_rows, rejected_rows,
+                                            rowcount_delta, partition_value, dataset)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                """, [transform_timestamp, ingest_timestamp, 
+                        total_rows, cleaned_rows, 0, 
+                        rowcount_delta, 'all', dataset])
+
 
 if __name__ == "__main__":
     main()

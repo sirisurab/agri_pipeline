@@ -28,42 +28,74 @@ def main(start_year, end_year):
                         size_bytes bigint,
                         latest_last_modified timestamptz,
                         total_rows integer,
-                        year integer,
-                        PRIMARY KEY (run_timestamp, year));
+                        partition_value varchar,
+                        dataset varchar,
+                        PRIMARY KEY (run_timestamp, dataset, partition_value));
                 """)
-    # stations table
-    stations = []
-    with fs.open("s3://noaa-ghcn-pds/ghcnd-stations.txt", "r") as stations_file:
-        for line in stations_file:
-            station = dict()
-            station["id"] = line[:11].strip()
-            station["latitude"] = float(line[12:20].strip())
-            station["longitude"] = float(line[21:30].strip())
-            station["elevation"] = float(line[31:37].strip())
-            station["state"] = line[38:40].strip()
-            station["name"] = line[41:71].strip()
-            station["gsn_flag"] = line[72:75].strip()
-            station["hcn_crn_flag"] = line[76:79].strip()
-            station["wmo_id"] = line[80:85].strip()
-            stations.append(station)
+    
+    stations_info = fs.info("s3://noaa-ghcn-pds/ghcnd-stations.txt")
 
-    stations_schema = pa.schema([
-                        ("id", pa.string()),
-                        ("latitude", pa.float64()),
-                        ("longitude", pa.float64()),
-                        ("elevation", pa.float64()),
-                        ("state", pa.string()),
-                        ("name", pa.string()),
-                        ("gsn_flag", pa.string()),
-                        ("hcn_crn_flag", pa.string()),
-                        ("wmo_id", pa.string())
-                    ])
-    stations_arr_tbl = pa.Table.from_pylist(stations, schema=stations_schema)
-                        
-    conn.execute("""
-                    CREATE TABLE IF NOT EXISTS stations AS
-                    SELECT * FROM stations_arr_tbl
-                """)
+    stations_size_bytes = stations_info["size"]
+    stations_last_modified = stations_info["LastModified"]
+
+    stations_manifest_rows = conn.sql(f"""
+                SELECT * FROM manifest
+                WHERE dataset = 'stations'
+                ORDER BY run_timestamp DESC
+                LIMIT 1
+            """).fetchall()
+    
+    ingest_stations = True
+    # incremental load - ingest only if data has been modified since last load
+    if len(stations_manifest_rows) > 0:
+        last_modified = stations_manifest_rows[0][2]
+        if not (stations_last_modified > last_modified):
+            ingest_stations = False
+
+    if ingest_stations:
+        
+        # stations table
+        stations = []
+        with fs.open("s3://noaa-ghcn-pds/ghcnd-stations.txt", "r") as stations_file:
+            for line in stations_file:
+                station = dict()
+                station["id"] = line[:11].strip()
+                station["latitude"] = float(line[12:20].strip())
+                station["longitude"] = float(line[21:30].strip())
+                station["elevation"] = float(line[31:37].strip())
+                station["state"] = line[38:40].strip()
+                station["name"] = line[41:71].strip()
+                station["gsn_flag"] = line[72:75].strip()
+                station["hcn_crn_flag"] = line[76:79].strip()
+                station["wmo_id"] = line[80:85].strip()
+                stations.append(station)
+
+        stations_total_rows = len(stations)
+
+        stations_schema = pa.schema([
+                            ("id", pa.string()),
+                            ("latitude", pa.float64()),
+                            ("longitude", pa.float64()),
+                            ("elevation", pa.float64()),
+                            ("state", pa.string()),
+                            ("name", pa.string()),
+                            ("gsn_flag", pa.string()),
+                            ("hcn_crn_flag", pa.string()),
+                            ("wmo_id", pa.string())
+                        ])
+        stations_arr_tbl = pa.Table.from_pylist(stations, schema=stations_schema)
+                            
+        conn.execute("""
+                        CREATE OR REPLACE TABLE stations AS
+                        SELECT * FROM stations_arr_tbl
+                    """)
+        conn.execute("""
+                        INSERT INTO manifest (run_timestamp, size_bytes, latest_last_modified, 
+                                            total_rows, partition_value, dataset)
+                        VALUES(?, ?, ?, ?, ?, ?)
+                        """, [run_timestamp, stations_size_bytes,
+                            stations_last_modified, stations_total_rows, 
+                            'all', 'stations'])
     
     for year in tqdm(range(start_year, end_year+1), desc="loading"):
         s3_url = f"s3://noaa-ghcn-pds/parquet/by_year/YEAR={year}/**/*.parquet"
@@ -76,7 +108,8 @@ def main(start_year, end_year):
         # query manifest for last run id for the year
         manifest_rows = conn.sql(f"""
             SELECT * FROM manifest
-            WHERE year = {year}
+            WHERE dataset = 'ghcn_daily'
+            AND partition_value = '{year}'
             ORDER BY run_timestamp DESC
             LIMIT 1
         """).fetchall()
@@ -100,10 +133,11 @@ def main(start_year, end_year):
 
             conn.execute("""
                 INSERT INTO manifest (run_timestamp, size_bytes, latest_last_modified, 
-                                      total_rows, year)
-                VALUES(?, ?, ?, ?, ?)
+                                      total_rows, partition_value, dataset)
+                VALUES(?, ?, ?, ?, ?, ?)
                 """, [obj_details_agg["run_timestamp"], obj_details_agg["size_bytes"],
-                    obj_details_agg["latest_last_modified"], total_rows, obj_details_agg["year"]])
+                    obj_details_agg["latest_last_modified"], total_rows, 
+                    str(obj_details_agg["year"]), 'ghcn_daily'])
         else:
             print(f"skipping year {year} as data hasn't changed")
 
