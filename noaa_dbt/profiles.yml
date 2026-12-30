@@ -1,0 +1,24 @@
+noaa_dbt:
+  outputs:
+    dev:
+      type: duckdb
+      path: ../data/noaa_gold.duckdb
+      schema: main	
+      threads: 1
+      extensions:
+        - parquet
+      settings:
+        memory_limit: '8GB'
+        preserve_insertion_order: false
+
+    prod:
+      type: duckdb
+      path: ../data/noaa_gold.duckdb
+      schema: main 
+      threads: 1
+      extensions:
+        - parquet
+      settings:
+        memory_limit: '8GB'
+        preserve_insertion_order: false
+  target: dev
