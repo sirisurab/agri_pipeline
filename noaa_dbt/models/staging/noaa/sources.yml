@@ -1,0 +1,12 @@
+sources:
+    - name: noaa_deltalake
+      description: NOAA data in deltalake (cleaned)
+      tables:
+        - name: stations
+          description: NOAA stations data
+          meta:
+            external_location: "delta_scan('../data/noaa_stations')"
+        - name: ghcn_daily
+          description: NOAA GHCN daily data (cleaned)
+          meta:
+            external_location: "delta_scan('../data/noaa_ghcn_cleaned')"

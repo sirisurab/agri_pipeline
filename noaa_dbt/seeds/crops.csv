@@ -1,0 +1,2 @@
+crop_id,crop_name,temp_unit,base_temp,upper_cap,calc_method,source
+1,corn,C,10,30,modified_average,"86/50 method (50F base, 86F cap) used by US extension services for corn"

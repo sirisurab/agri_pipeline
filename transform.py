@@ -11,6 +11,7 @@ def main():
     Path("data/profiles").mkdir(parents=True, exist_ok=True)
     Path("data/noaa_ghcn_cleaned").mkdir(parents=True, exist_ok=True)
     Path("data/noaa_ghcn_rejected").mkdir(parents=True, exist_ok=True)
+    Path("data/noaa_stations").mkdir(parents=True, exist_ok=True)
 
     # create transform_log table if it does not exist
     conn.execute("""
